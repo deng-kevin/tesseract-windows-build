@@ -1,0 +1,36 @@
+# Builds the Tesseract installer for Windows (64 bit) from the official
+# tesseract-ocr/tesseract source, with its own script (nsis/build.sh), the
+# same way the official installers are made. Nothing here changes Tesseract.
+name: Build Tesseract for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tesseract version tag in tesseract-ocr/tesseract'
+        required: true
+        default: '5.5.5'
+
+permissions:
+  contents: read
+
+jobs:
+  build64:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: tesseract-ocr/tesseract
+        ref: ${{ inputs.tag }}
+        persist-credentials: false
+    - name: Show the exact source commit
+      run: git log -1 --format='%H %d %s'
+    - name: Build Tesseract installer (64 bit)
+      run: nsis/build.sh x86_64
+    - name: SHA-256 of the installer
+      run: sha256sum bin/ndebug/x86_64-w64-mingw32/nsis/tesseract-ocr-w*-setup-*.exe
+    - uses: actions/upload-artifact@v7
+      with:
+        name: Tesseract Installer for Windows (64 bit)
+        path: bin/ndebug/x86_64-w64-mingw32/nsis/tesseract-ocr-w*-setup-*.exe
+        archive: false
