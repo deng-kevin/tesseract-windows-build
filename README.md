@@ -1,4 +1,4 @@
-# Tesseract for Windows: own build
+# Tesseract for Windows: Unofficial build
 
 Builds Tesseract OCR for Windows (64 bit) from the official source at
 https://github.com/tesseract-ocr/tesseract, as a portable folder (no installer): `tesseract.exe`,
