@@ -32,6 +32,7 @@ jobs:
         repository: tesseract-ocr/tesseract
         ref: ${{ inputs.tag }}
         persist-credentials: false
+        submodules: recursive   # test/ holds the test image used below
     - uses: msys2/setup-msys2@v2
       with:
         msystem: UCRT64
