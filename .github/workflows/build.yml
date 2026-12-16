@@ -1,6 +1,10 @@
-# Builds the Tesseract installer for Windows (64 bit) from the official
-# tesseract-ocr/tesseract source, with its own script (nsis/build.sh), the
-# same way the official installers are made. Nothing here changes Tesseract.
+# Builds Tesseract for Windows (64 bit) from the official tesseract-ocr/tesseract
+# source, natively with MSYS2 (UCRT64), as a portable folder: tesseract.exe, the
+# DLLs it needs, the eng and osd models (tessdata_fast) and the licences.
+#
+# Why not the official nsis/build.sh: it installs its libraries from MSYS2's
+# "mingw64" package set, which no longer lists leptonica and most other
+# libraries Tesseract needs (Dec 2026), so it fails before compiling.
 name: Build Tesseract for Windows
 
 on:
@@ -15,22 +19,86 @@ permissions:
   contents: read
 
 jobs:
-  build64:
-    runs-on: ubuntu-24.04
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      P: mingw-w64-ucrt-x86_64
     steps:
     - uses: actions/checkout@v7
       with:
         repository: tesseract-ocr/tesseract
         ref: ${{ inputs.tag }}
         persist-credentials: false
-    - name: Show the exact source commit
-      run: git log -1 --format='%H %d %s'
-    - name: Build Tesseract installer (64 bit)
-      run: nsis/build.sh x86_64
-    - name: SHA-256 of the installer
-      run: sha256sum bin/ndebug/x86_64-w64-mingw32/nsis/tesseract-ocr-w*-setup-*.exe
+    - uses: msys2/setup-msys2@v2
+      with:
+        msystem: UCRT64
+        update: true
+        install: >-
+          autoconf automake automake-wrapper git libtool make zip
+          mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+          mingw-w64-ucrt-x86_64-leptonica mingw-w64-ucrt-x86_64-libarchive
+          mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-zlib
+    - name: Show the exact source commit and tool versions
+      run: |
+        git log -1 --format='%H %d %s'
+        gcc --version | head -1
+        pacman -Q $P-leptonica $P-libarchive $P-curl
+    - name: Build
+      run: |
+        ./autogen.sh
+        ./configure --disable-shared --disable-openmp --disable-doc --prefix="$PWD/inst" CXXFLAGS="-g -O2"
+        make -j4
+        make install
+    - name: Collect tesseract.exe, its DLLs, models and licences
+      run: |
+        V='${{ inputs.tag }}'
+        D="tesseract-$V-w64-portable"
+        mkdir -p "$D/tessdata" "$D/licenses"
+        cp inst/bin/tesseract.exe "$D/"
+        strip "$D/tesseract.exe"
+        # every DLL tesseract.exe loads from MSYS2 (not Windows' own)
+        for dll in $(ldd "$D/tesseract.exe" | awk '$3 ~ /ucrt64/ {print $3}' | sort -u); do
+          cp "$dll" "$D/"
+          pkg=$(pacman -Qoq "$dll")
+          lic="/ucrt64/share/licenses/${pkg#$P-}"
+          [ -d "$lic" ] && cp -r "$lic" "$D/licenses/${pkg#$P-}" || echo "$pkg: no licence folder" >> "$D/licenses/MISSING.txt"
+          echo "$(basename "$dll")  $(pacman -Q "$pkg")" >> "$D/DLLS.txt"
+        done
+        cp LICENSE "$D/licenses/tesseract-LICENSE"
+        cp inst/share/tessdata/*.config "$D/tessdata/" 2>/dev/null || true
+        cp -r inst/share/tessdata/configs inst/share/tessdata/tessconfigs "$D/tessdata/" 2>/dev/null || true
+        for m in eng osd; do
+          curl -fsSL -o "$D/tessdata/$m.traineddata" \
+            "https://github.com/tesseract-ocr/tessdata_fast/raw/main/$m.traineddata"
+        done
+        cat > "$D/BUILD-INFO.txt" <<EOT
+        Tesseract $V for Windows (64 bit), portable.
+        Source: https://github.com/tesseract-ocr/tesseract tag $V, commit $(git rev-parse HEAD)
+        Built: $(date -u +%Y-%m-%dT%H:%MZ) by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        Compiler: $(gcc --version | head -1) (MSYS2 UCRT64)
+        Models: eng and osd from https://github.com/tesseract-ocr/tessdata_fast
+        DLLs and their MSYS2 packages: DLLS.txt. Licences: licenses/.
+        EOT
+        sed -i 's/^        //' "$D/BUILD-INFO.txt"
+        cat "$D/BUILD-INFO.txt" "$D/DLLS.txt"
+        zip -qr "$D.zip" "$D"
+        sha256sum "$D.zip" "$D/tesseract.exe"
+    - name: Check it works outside MSYS2 (plain Windows, no MSYS2 on the PATH)
+      shell: pwsh
+      run: |
+        $d = Get-ChildItem -Directory tesseract-*-w64-portable | Select-Object -First 1
+        $env:PATH = "C:\Windows\System32;C:\Windows"
+        & "$($d.FullName)\tesseract.exe" --version
+        if ($LASTEXITCODE -ne 0) { throw "tesseract.exe did not start" }
+        & "$($d.FullName)\tesseract.exe" --list-langs
+        $text = & "$($d.FullName)\tesseract.exe" test\testing\phototest.tif - 2>$null
+        $text | Select-Object -First 3
+        if (-not ($text -match "quick brown")) { throw "OCR test failed" }
     - uses: actions/upload-artifact@v7
       with:
-        name: Tesseract Installer for Windows (64 bit)
-        path: bin/ndebug/x86_64-w64-mingw32/nsis/tesseract-ocr-w*-setup-*.exe
+        name: tesseract-portable
+        path: tesseract-*-w64-portable.zip
         archive: false
